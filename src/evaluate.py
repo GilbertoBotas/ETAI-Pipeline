@@ -97,7 +97,7 @@ def confusion_counts(y_true, probabilities, threshold):
 
 
 def group_false_positive_rates(y_true, probabilities, extras, sensitive_attr, threshold):
-    """Group FPRs for model and COMPAS, using only known COMPAS scores."""
+    """Group model FPRs and include the COMPAS benchmark when scores exist."""
     frame = extras.copy()
     frame[sensitive_attr] = frame[sensitive_attr].astype(object).fillna("unknown")
     frame["truth"] = np.asarray(y_true)
@@ -105,14 +105,19 @@ def group_false_positive_rates(y_true, probabilities, extras, sensitive_attr, th
     result = {}
     for group, rows in frame.groupby(sensitive_attr):
         negative = rows[rows["truth"] == 0]
-        known_compas = negative[negative["score_text"].isin(["Low", "Medium", "High"])]
-        result[str(group)] = {
+        rates = {
             "n": int(len(rows)),
             "negative_n": int(len(negative)),
             "model_fpr": float(negative["model_pred"].mean()) if len(negative) else None,
-            "compas_fpr": float((known_compas["score_text"] != "Low").mean())
-            if len(known_compas) else None,
         }
+        if "score_text" in rows:
+            known_scores = negative.loc[
+                negative["score_text"].isin(["Low", "Medium", "High"]), "score_text"
+            ]
+            rates["compas_fpr"] = (
+                float((known_scores != "Low").mean()) if len(known_scores) else None
+            )
+        result[str(group)] = rates
     return result
 
 

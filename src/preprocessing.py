@@ -20,12 +20,15 @@ def _canonicalize_categories(df: pd.DataFrame, columns_and_maps: dict, placehold
             continue
         cleaned = out[col].astype(str).str.strip()
         lowered = cleaned.str.lower()
-        out[col] = lowered.map(mapping).fillna(cleaned)
-        out.loc[out[col].astype(str).str.strip().isin(placeholder_tokens), col] = np.nan
+        canonical = lowered.map(mapping).fillna(cleaned)
+        out[col] = canonical.mask(
+            cleaned.isin(placeholder_tokens) | canonical.isin(placeholder_tokens) | out[col].isna(),
+            np.nan,
+        )
     return out
 
 
-def clean_dataset(df: pd.DataFrame, diagnostics_config: dict) -> pd.DataFrame:
+def clean_dataset(df: pd.DataFrame, diagnostics_config: dict, *, deduplicate: bool = True) -> pd.DataFrame:
     """
     Applies this week's diagnosis: category cleanup, domain-rule/placeholder -> NaN
     conversion, de-duplication, and redundant-column removal. Target-agnostic -- safe
@@ -41,12 +44,15 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict) -> pd.DataFrame:
 
     flag_invalid_values(out, diagnostics_config.get("validity_rules", {}))
 
-    out = _canonicalize_categories(out, diagnostics_config.get("canonical_categories", {}), placeholder_tokens)
+    category_maps = dict.fromkeys(diagnostics_config.get("categorical_columns", []), {})
+    category_maps.update(diagnostics_config.get("canonical_categories", {}))
+    out = _canonicalize_categories(out, category_maps, placeholder_tokens)
 
-    out = out.drop_duplicates()
-    id_column = diagnostics_config.get("id_column")
-    if id_column and id_column in out.columns:
-        out = out.drop_duplicates(subset=id_column, keep="first")
+    if deduplicate:
+        out = out.drop_duplicates()
+        id_column = diagnostics_config.get("id_column")
+        if id_column and id_column in out.columns:
+            out = out.drop_duplicates(subset=id_column, keep="first")
 
     columns_to_drop = [c for c in diagnostics_config.get("redundant_columns", []) if c in out.columns]
     out = out.drop(columns=columns_to_drop)

@@ -1,8 +1,9 @@
 """Compare all configured models and append their results to one CSV.
 
-Run with ``python main.py`` from the repository root.
+Run with ``python main.py [config.yaml]`` from the repository root.
 """
 
+import argparse
 import hashlib
 import json
 import atexit
@@ -43,8 +44,35 @@ def experiment_id(config):
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
-def main():
-    config = load_config()
+def prepare_dataset(raw, config, *, deduplicate=True):
+    clean = clean_dataset(raw, config["diagnostics"], deduplicate=deduplicate)
+    if config.get("feature_engineering", {}).get("enabled", False):
+        clean = add_engineered_features(clean)
+    return clean
+
+
+def save_predictions(model, config, threshold):
+    data_config = config["data"]
+    raw = load_data(data_config["prediction_path"])
+    clean = prepare_dataset(raw, config, deduplicate=False)
+    X, _, _ = split_features_target(
+        clean, data_config, config["preprocessing"].get("mnar_indicator_sources", [])
+    )
+    probability = model.predict_proba(X)[:, 1]
+    id_column = config["diagnostics"]["id_column"]
+    predictions = pd.DataFrame({
+        id_column: raw[id_column],
+        "probability": probability,
+        "prediction": (probability >= threshold).astype(int),
+    })
+    destination = Path(config["output"]["predictions"])
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    predictions.to_csv(destination, index=False, float_format="%.17g")
+    print(f"Saved {len(predictions)} predictions to {destination}")
+
+
+def main(config_path="config.yaml"):
+    config = load_config(config_path)
     selection_config = config.get("feature_selection", {})
     cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")
     atexit.register(shutil.rmtree, cache_dir, ignore_errors=True)
@@ -52,11 +80,9 @@ def main():
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
 
     raw = load_data(config["data"]["path"])
-    clean = clean_dataset(raw, config["diagnostics"])
+    clean = prepare_dataset(raw, config)
     feature_config = config.get("feature_engineering", {})
-    if feature_config.get("enabled", False):
-        clean = add_engineered_features(clean)
-    else:
+    if not feature_config.get("enabled", False):
         engineered = set(feature_config.get("columns", []))
         config["preprocessing"]["numeric_features"] = [
             column for column in config["preprocessing"]["numeric_features"]
@@ -88,8 +114,11 @@ def main():
     print(f"Development rows: {len(X_dev)} | test rows reserved: {len(X_test)}")
     print(f"Selection metric: {selection_metric} | {outer_cv.n_splits} outer folds", flush=True)
     evaluated = []
-    for candidate in config["models"]:
-        name = candidate["type"]
+    candidates = config["models"]
+    names = [candidate.get("name", candidate["type"]) for candidate in candidates]
+    if len(set(names)) != len(names):
+        raise ValueError("Model names must be unique")
+    for name, candidate in zip(names, candidates):
         candidate_selection = {
             **selection_config,
             "enabled": selection_config.get("enabled", False)
@@ -126,6 +155,7 @@ def main():
             best_params, best_trial = study.best_params, study.best_value
 
         evaluated.append({
+            "name": name,
             "candidate": candidate,
             "selection": candidate_selection,
             "folds": folds,
@@ -140,7 +170,7 @@ def main():
               f"+/- {folds['validation'].std(ddof=1):.3f}", flush=True)
 
     winner = max(evaluated, key=lambda item: item["folds"]["validation"].mean())
-    winner_name = winner["candidate"]["type"]
+    winner_name = winner["name"]
     floor = next(item for item in evaluated if item["candidate"]["type"] == "dummy")
     floor_mean = float(floor["folds"]["validation"].mean())
     threshold, threshold_score = choose_threshold(
@@ -169,7 +199,7 @@ def main():
     for item in evaluated:
         candidate = item["candidate"]
         item_selection = item["selection"]
-        name = candidate["type"]
+        name = item["name"]
         folds = item["folds"]
         selected = name == winner_name
         paired = corrected_paired_test(
@@ -261,8 +291,12 @@ def main():
         next(row for row in rows if row["selected"])["feature_selection"],
         kept_features, selection_metric, winner["folds"]["validation"].mean(),
     )
+    if config["data"].get("prediction_path"):
+        save_predictions(final_model, config, threshold)
     shutil.rmtree(cache_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", nargs="?", default="config.yaml")
+    main(parser.parse_args().config)

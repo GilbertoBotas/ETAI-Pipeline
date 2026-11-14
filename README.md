@@ -46,6 +46,7 @@ This table is updated after each practical class, so you can always see what cha
 | 6 | Ensembles and feature challenges | Add an oblique forest and AdaBoost, tune the ensemble candidates, then check three fixed-formula features and AdaBoost with a logistic base learner. |
 | 7 | Boosting, probability metrics and scoreboard | Add gradient boosting, histogram gradient boosting and Naive Bayes; compare models by nested ROC-AUC, choose a decision threshold on development predictions, and save candidate runs in one CSV. |
 | 8 | XGBoost and feature selection | Add XGBoost and a voting selector inside the cross-validated pipeline; tune selection with the model and compare selected versus full features on paired outer folds. |
+| 9 | Beyond COMPAS | Run Adult income through a separate config, audit model false-positive rates by sex, and export predictions for the 2,000 unlabeled people. |
 
 ## Environment setup
 
@@ -223,3 +224,28 @@ I added XGBoost and an optional voting selector inside the cross-validated pipel
 With five outer folds, three inner folds and three Optuna trials per condition, XGBoost scored **0.726 ± 0.011 ROC-AUC with selection** and **0.728 ± 0.013 without**. The corrected paired test found no clear gain from selection (difference −0.0018, p = 0.467). The selected model kept four of thirteen transformed features: age, prior count, priors per adult year, and the age–priors interaction.
 
 The earlier models were rerun separately on the same folds and three-trial budget. Their ranking was broadly similar to Week 7: the oblique forest scored 0.727 ± 0.012, close to selected XGBoost, while unselected XGBoost had the highest mean. I would use the full feature set for routine runs until a wider search shows a benefit from selection. Fold scores and run settings are in `results/runs.csv`.
+
+## Week 9 - Beyond COMPAS
+
+I chose **Challenge A**, adapting the pipeline to predict income using the Adult census dataset.
+
+**Pipeline changes.** I added an Adult config so the same pipeline can predict income above USD 50,000. Adult skips the criminal-history features and reports false-positive rates by sex using the model's predictions. The export keeps all 2,000 prediction rows in input order. Run it with `python main.py config_adult.yaml`.
+
+**Data findings.** Adult uses `?` for missing values in workclass (379 rows), occupation (381) and country of origin (86). I made the cleaner recognise those placeholders and added missing-value indicators for workclass and occupation because rows with those gaps were about half as likely to earn above USD 50,000. Age 17 and the capped capital gain of 99,999 are valid values, so I kept them.
+
+**Feature engineering and selection.** I engineered missingness flags for workclass and occupation, then compared tuned XGBoost on all encoded features with tuned XGBoost using the voting selector. The selector kept 19 features that received at least two votes in the final refit:
+
+- Numeric inputs `age`, `education_num`, `capital_gain`, `capital_loss` and `hours_per_week`.
+- Anonymised inputs `v01`, `v04`, `v05`, `v06`, `v07`, `v10`, `v11`, `v13`, `v16`, `v17` and `v18`.
+- One-hot categories `marital_status=Married-civ-spouse`, `occupation=Exec-managerial` and `relationship=Wife`.
+
+**Results.** Both variants used the same five outer folds. Accuracy and F1 used a 0.50 threshold.
+
+| Tuned XGBoost | ROC-AUC | Accuracy | F1 |
+|---|---:|---:|---:|
+| 19 selected features | 0.9028 | 0.8538 | 0.6472 |
+| All 149 encoded features | **0.9059** | **0.8585** | **0.6619** |
+
+Feature selection removed 130 encoded features and reduced accuracy by about 0.48 percentage points. The full-feature model performed best and met all three development targets.
+
+[Full results](results/adult/runs.csv) · [Predictions](results/adult/predictions.csv)

@@ -6,3 +6,7 @@ __pycache__/
 *.egg-info/
 results/*
 !results/runs.csv
+!results/adult/
+results/adult/*
+!results/adult/runs.csv
+!results/adult/predictions.csv
