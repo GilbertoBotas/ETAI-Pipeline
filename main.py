@@ -9,6 +9,7 @@ import json
 import atexit
 import shutil
 import tempfile
+import joblib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -178,6 +179,7 @@ def main(config_path="config.yaml"):
     )
     print(f"Selected: {winner_name} | threshold: {threshold:.2f} "
           f"({config['threshold']['objective']}={threshold_score:.3f} on development OOF)")
+    print(f"Numeric imputer: {config['preprocessing'].get('imputation', {}).get('numeric_strategy', 'median')}")
 
     # Refit only the selected model; the test rows never choose a candidate or threshold.
     final_model = winner["recipe"].fit(X_dev, y_dev)
@@ -218,6 +220,7 @@ def main(config_path="config.yaml"):
             "class_weight": candidate.get("params", {}).get("class_weight", ""),
             "encoder": config["preprocessing"]["encoder"],
             "scaler": config["preprocessing"]["scaler"],
+            "numeric_imputer": config["preprocessing"].get("imputation", {}).get("numeric_strategy", "median"),
             "feature_selection": json.dumps({
                 "enabled": bool(item_selection["enabled"]),
                 "min_votes": item["best_params"].get(
@@ -290,7 +293,13 @@ def main(config_path="config.yaml"):
         destination, run_id, winner_name,
         next(row for row in rows if row["selected"])["feature_selection"],
         kept_features, selection_metric, winner["folds"]["validation"].mean(),
+        config["preprocessing"].get("imputation", {}).get("numeric_strategy", "median"),
     )
+    model_path = Path(config.get("output", {}).get("model_path", "models/model.joblib"))
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    final_model.set_params(memory=None)
+    joblib.dump({"pipeline": final_model, "threshold": float(threshold), "config": config}, model_path)
+    print(f"Saved fitted model and threshold to {model_path}")
     if config["data"].get("prediction_path"):
         save_predictions(final_model, config, threshold)
     shutil.rmtree(cache_dir, ignore_errors=True)

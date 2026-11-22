@@ -92,3 +92,4 @@ tuning:
 output:
   scoreboard: results/adult/runs.csv
   predictions: results/adult/predictions.csv
+  model_path: models/adult.joblib

@@ -47,6 +47,7 @@ This table is updated after each practical class, so you can always see what cha
 | 7 | Boosting, probability metrics and scoreboard | Add gradient boosting, histogram gradient boosting and Naive Bayes; compare models by nested ROC-AUC, choose a decision threshold on development predictions, and save candidate runs in one CSV. |
 | 8 | XGBoost and feature selection | Add XGBoost and a voting selector inside the cross-validated pipeline; tune selection with the model and compare selected versus full features on paired outer folds. |
 | 9 | Beyond COMPAS | Run Adult income through a separate config, audit model false-positive rates by sex, and export predictions for the 2,000 unlabeled people. |
+| 10 | Missing values and deployment | Compare numeric imputers on paired folds; save the fitted pipeline and chosen threshold; predict new CSV rows from the terminal. |
 
 ## Environment setup
 
@@ -249,3 +250,20 @@ I chose **Challenge A**, adapting the pipeline to predict income using the Adult
 Feature selection removed 130 encoded features and reduced accuracy by about 0.48 percentage points. The full-feature model performed best and met all three development targets.
 
 [Full results](results/adult/runs.csv) · [Predictions](results/adult/predictions.csv)
+
+## Week 10 - Missing values and deployment
+
+I added five configurable numeric imputers: median, mean, KNN, iterative regression, and iterative random forest. Numeric columns are scaled before imputation so KNN distances use comparable units. The imputer stays inside the pipeline, so it learns only from each training fold. The chosen imputer is recorded in the scoreboard and run report.
+
+I ran `python compare_imputers.py` with the default XGBoost settings, tuning and feature selection off, and the same five development folds for all four required imputers. The corrected paired test compares each method against median:
+
+| Imputer | Mean ROC-AUC | Difference from median | Corrected p-value |
+|---|---:|---:|---:|
+| Median | 0.7199 | 0.0000 | 1.000 |
+| KNN | 0.7189 | -0.0010 | 0.709 |
+| Iterative | 0.7204 | +0.0005 | 0.784 |
+| Random forest | 0.7188 | -0.0011 | 0.617 |
+
+I kept **median**. Iterative imputation had the highest mean, but its 0.0005 advantage is small and the corrected paired test does not show a clear difference; median is simpler and faster. Fold scores and exact results are written to `results/imputer_comparison.csv` by the comparison command.
+
+Run `python main.py` to train, evaluate, and save the selected fitted pipeline with its development-chosen threshold to `models/model.joblib`. Then run `python predict.py data/compas_new_people.csv predictions.csv` to predict the 20 unlabeled rows. The CSV contains `id`, the positive-class `probability`, and the final `prediction` computed using the saved custom threshold. The command cleans and engineers features as in training and returns one output row for every input row, including duplicates. The model file is ignored by Git and should be loaded only from a trusted training run with compatible library versions.
