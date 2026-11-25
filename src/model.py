@@ -14,7 +14,7 @@ from sklearn.random_projection import SparseRandomProjection
 from sklearn.tree import DecisionTreeClassifier
 from xgboost import XGBClassifier
 
-from src.preprocessing import build_preprocessor
+from src.preprocessing import AnomalyScore, build_preprocessor
 
 
 def oblique_random_forest(n_estimators=100, n_components=10, density="auto",
@@ -103,9 +103,16 @@ def build_model(model_config: dict):
 
 
 def build_pipeline(preprocessing_config: dict, model_config: dict,
-                   selection_config: dict = None, memory=None) -> Pipeline:
+                   selection_config: dict = None, memory=None, anomaly_config: dict = None) -> Pipeline:
     """Keep every learned preprocessing step inside the estimator being evaluated."""
     steps = [("prep", build_preprocessor(preprocessing_config))]
+    if anomaly_config and anomaly_config.get("method", "none") != "none":
+        steps.append(("anomaly", AnomalyScore(
+            method=anomaly_config["method"],
+            n_neighbors=anomaly_config.get("n_neighbors", 128),
+            random_state=anomaly_config.get("random_state"),
+            n_numeric=len(preprocessing_config["numeric_features"]),
+        )))
     if selection_config and selection_config.get("enabled", False):
         steps.append(("select", VoteSelector(
             min_votes=selection_config.get("min_votes", 2),

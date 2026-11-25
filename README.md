@@ -48,6 +48,7 @@ This table is updated after each practical class, so you can always see what cha
 | 8 | XGBoost and feature selection | Add XGBoost and a voting selector inside the cross-validated pipeline; tune selection with the model and compare selected versus full features on paired outer folds. |
 | 9 | Beyond COMPAS | Run Adult income through a separate config, audit model false-positive rates by sex, and export predictions for the 2,000 unlabeled people. |
 | 10 | Missing values and deployment | Compare numeric imputers on paired folds; save the fitted pipeline and chosen threshold; predict new CSV rows from the terminal. |
+| 11 | Outliers and anomaly scores | Explore Isolation Forest, LOF and DBSCAN; add an optional anomaly-score feature inside cross-validation and compare its effect on prediction. |
 
 ## Environment setup
 
@@ -267,3 +268,21 @@ I ran `python compare_imputers.py` with the default XGBoost settings, tuning and
 I kept **median**. Iterative imputation had the highest mean, but its 0.0005 advantage is small and the corrected paired test does not show a clear difference; median is simpler and faster. Fold scores and exact results are written to `results/imputer_comparison.csv` by the comparison command.
 
 Run `python main.py` to train, evaluate, and save the selected fitted pipeline with its development-chosen threshold to `models/model.joblib`. Then run `python predict.py data/compas_new_people.csv predictions.csv` to predict the 20 unlabeled rows. The CSV contains `id`, the positive-class `probability`, and the final `prediction` computed using the saved custom threshold. The command cleans and engineers features as in training and returns one output row for every input row, including duplicates. The model file is ignored by Git and should be loaded only from a trusted training run with compatible library versions.
+
+## Week 11 - Outliers and anomaly scores
+
+**Hypothesis.** People with unusual histories may reoffend more often, but the model already sees the underlying counts, so I do not expect an anomaly score to improve its ranking much. I distinguish valid extreme values from invalid entries; the existing domain rules handle invalid values, while valid unusual people remain in training and prediction.
+
+The optional `AnomalyScore` step fits inside each training fold after imputation and scaling, then appends one score. Isolation Forest uses every preprocessed feature; LOF uses only the scaled numeric features, with `novelty=True` to score new people. Numeric-only COMPAS has groups of up to 96 identical rows, so LOF uses `k=128`: `k=20` and `k=50` produced unstable scores reaching billions. `config.yaml` selects `none`, `isolation_forest`, or `lof`. DBSCAN is explored in `notebooks/12.1_outlier_comparison.ipynb`; its noise label is sensitive to `eps` and is not the production scoring step.
+
+I ran `python compare_anomalies.py` with default XGBoost, no tuning or feature selection, and the same five development folds for all three options. The corrected paired test compares each score with no score:
+
+| Anomaly feature | ROC-AUC | Difference from none | Corrected p-value | Reoffending among top 5% |
+|---|---:|---:|---:|---:|
+| None | 0.7199 | 0 | 1.000 | — |
+| Isolation Forest | 0.7141 | -0.0058 | 0.109 | 0.747 |
+| LOF, numeric only (`k=128`) | 0.7161 | -0.0038 | 0.197 | 0.623 |
+
+The overall development-set reoffending rate was 0.451. The top 5% by Isolation Forest reoffended at 0.747, versus 0.623 for numeric-only LOF. Their notions of unusual differ. Neither improved this model's ROC-AUC, so I keep `anomaly.method: none` by default. These comparisons are exploratory and use the same reused dataset; they do not establish a general causal effect. Exact fold scores are in `results/anomaly_comparison.csv`.
+
+The notebook plots score distributions, top-percentile thresholds, LOF scores at `k=5,20,50`, a DBSCAN `eps` sweep, and a two-dimensional view of flagged people. Removing anomalous people, clipping counts, and imputing valid extremes remain separate experiments; none is automatically justified by an anomaly flag.

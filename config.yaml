@@ -91,6 +91,11 @@ feature_engineering:
   enabled: true
   columns: ["priors_per_adult_year", "juvenile_offense_total", "age_priors_interaction"]
 
+anomaly:
+  method: "none"                 # none | isolation_forest | lof
+  n_neighbors: 128              # LOF; numeric-only data has groups of up to 96 identical rows
+  random_state: 42
+
 feature_selection:
   enabled: true
   models: ["xgboost"]

@@ -41,6 +41,7 @@ def experiment_id(config):
         key: config[key] for key in
         ("data", "diagnostics", "preprocessing", "feature_engineering", "test_set", "cv", "threshold")
     }
+    protocol["anomaly"] = config.get("anomaly", {"method": "none"})
     payload = json.dumps({"data_hash": data_hash, "protocol": protocol}, sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
@@ -126,7 +127,8 @@ def main(config_path="config.yaml"):
             and name in selection_config.get("models", [name]),
         }
         pipeline = build_pipeline(
-            config["preprocessing"], candidate, candidate_selection, memory=cache_dir
+            config["preprocessing"], candidate, candidate_selection, memory=cache_dir,
+            anomaly_config=config.get("anomaly"),
         )
         defaults, default_proba = cross_validate_pipeline(
             pipeline, X_dev, y_dev, outer_cv, scorers, selection_metric, cv_config["n_jobs"]
@@ -183,11 +185,14 @@ def main(config_path="config.yaml"):
 
     # Refit only the selected model; the test rows never choose a candidate or threshold.
     final_model = winner["recipe"].fit(X_dev, y_dev)
+    feature_names = final_model.named_steps["prep"].get_feature_names_out()
+    if "anomaly" in final_model.named_steps:
+        feature_names = final_model.named_steps["anomaly"].get_feature_names_out(feature_names)
     kept_features = (
-        final_model.named_steps["prep"].get_feature_names_out()[
+        feature_names[
             final_model.named_steps["select"].get_support()
         ].tolist() if "select" in final_model.named_steps else
-        final_model.named_steps["prep"].get_feature_names_out().tolist()
+        feature_names.tolist()
     )
     print("Features kept: " + ", ".join(kept_features))
     test_proba = final_model.predict_proba(X_test)[:, 1]
@@ -221,6 +226,7 @@ def main(config_path="config.yaml"):
             "encoder": config["preprocessing"]["encoder"],
             "scaler": config["preprocessing"]["scaler"],
             "numeric_imputer": config["preprocessing"].get("imputation", {}).get("numeric_strategy", "median"),
+            "anomaly": config.get("anomaly", {}).get("method", "none"),
             "feature_selection": json.dumps({
                 "enabled": bool(item_selection["enabled"]),
                 "min_votes": item["best_params"].get(
@@ -294,6 +300,7 @@ def main(config_path="config.yaml"):
         next(row for row in rows if row["selected"])["feature_selection"],
         kept_features, selection_metric, winner["folds"]["validation"].mean(),
         config["preprocessing"].get("imputation", {}).get("numeric_strategy", "median"),
+        config.get("anomaly", {}).get("method", "none"),
     )
     model_path = Path(config.get("output", {}).get("model_path", "models/model.joblib"))
     model_path.parent.mkdir(parents=True, exist_ok=True)

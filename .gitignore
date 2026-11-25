@@ -7,6 +7,7 @@ __pycache__/
 results/*
 !results/runs.csv
 !results/imputer_comparison.csv
+!results/anomaly_comparison.csv
 !results/adult/
 results/adult/*
 !results/adult/runs.csv

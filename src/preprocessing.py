@@ -10,6 +10,9 @@ from sklearn.pipeline import Pipeline
 from sklearn.experimental import enable_iterative_imputer  # noqa: F401
 from sklearn.impute import IterativeImputer, KNNImputer, SimpleImputer
 from sklearn.ensemble import RandomForestRegressor
+from sklearn.ensemble import IsolationForest
+from sklearn.neighbors import LocalOutlierFactor
+from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler, MinMaxScaler, RobustScaler
 from category_encoders import CountEncoder, TargetEncoder
@@ -165,6 +168,47 @@ def build_preprocessor(preprocessing_config: dict) -> ColumnTransformer:
         ("categorical", categorical_pipeline, categorical_features),
         ("indicators", "passthrough", indicator_cols),
     ])
+
+
+class AnomalyScore(TransformerMixin, BaseEstimator):
+    """Append a score learned from training rows; LOF uses scaled numeric columns only."""
+
+    def __init__(self, method="isolation_forest", n_neighbors=128, random_state=None, n_numeric=None):
+        self.method = method
+        self.n_neighbors = n_neighbors
+        self.random_state = random_state
+        self.n_numeric = n_numeric
+
+    def _detector_input(self, X):
+        values = np.asarray(X)
+        return values[:, :self.n_numeric] if self.method == "lof" else values
+
+    def fit(self, X, y=None):
+        if self.method == "isolation_forest":
+            self.detector_ = IsolationForest(random_state=self.random_state)
+        elif self.method == "lof":
+            if self.n_numeric is None or self.n_numeric < 1:
+                raise ValueError("LOF needs at least one scaled numeric feature")
+            self.detector_ = LocalOutlierFactor(n_neighbors=self.n_neighbors, novelty=True)
+        else:
+            raise ValueError(f"Unknown anomaly method: {self.method}")
+        self.detector_.fit(self._detector_input(X))
+        self.n_features_in_ = np.asarray(X).shape[1]
+        return self
+
+    def fit_transform(self, X, y=None, **fit_params):
+        self.fit(X, y)
+        if self.method == "lof":
+            return np.column_stack((X, -self.detector_.negative_outlier_factor_))
+        return self.transform(X)
+
+    def transform(self, X):
+        return np.column_stack((X, -self.detector_.score_samples(self._detector_input(X))))
+
+    def get_feature_names_out(self, input_features=None):
+        if input_features is None:
+            input_features = [f"x{i}" for i in range(self.n_features_in_)]
+        return np.append(np.asarray(input_features, dtype=object), "anomaly_score")
 
 
 def split_dev_test(X, y, extras, test_size: float, random_state: int):
