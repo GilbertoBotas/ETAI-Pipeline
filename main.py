@@ -295,7 +295,7 @@ def main(config_path="config.yaml"):
                    "paired_p_value", "paired_p_holm"]].to_string(
                        index=False, float_format=lambda value: f"{value:.3f}"))
     print(f"All model results saved to {destination}")
-    save_run_report(
+    report_path = save_run_report(
         destination, run_id, winner_name,
         next(row for row in rows if row["selected"])["feature_selection"],
         kept_features, selection_metric, winner["folds"]["validation"].mean(),
@@ -309,6 +309,23 @@ def main(config_path="config.yaml"):
     print(f"Saved fitted model and threshold to {model_path}")
     if config["data"].get("prediction_path"):
         save_predictions(final_model, config, threshold)
+    if config.get("explain", {}).get("enabled", False):
+        from src.explain import explain_global, explain_rows
+
+        plots = Path(destination).parent / f"explain_{run_id}"
+        plots.mkdir(parents=True, exist_ok=True)
+        settings = config["explain"]
+        ids = clean.loc[X_dev.index, config["diagnostics"]["id_column"]]
+        selected_ids = ids[ids.isin(settings.get("ids", []))]
+        local_rows = X_dev.loc[selected_ids.index].set_axis(selected_ids)
+        print(f"Exporting explanations of {winner_name} to {plots}", flush=True)
+        global_report = explain_global(final_model, X_dev, y_dev, outer_cv, config, plots)
+        local_report = explain_rows(final_model, X_dev, local_rows, config, plots)
+        report = f"\n{global_report}\n\n{local_report}\n\nPlots: {plots}\n"
+        with report_path.open("a", encoding="utf-8") as handle:
+            handle.write(report)
+        (plots / "explanations.txt").write_text(report, encoding="utf-8")
+        print(report, flush=True)
     shutil.rmtree(cache_dir, ignore_errors=True)
 
 

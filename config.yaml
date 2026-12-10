@@ -187,6 +187,16 @@ tuning:
       model__reg_alpha: {type: float, low: 0.001, high: 10.0, log: true}
       model__gamma: {type: float, low: 0.0, high: 5.0}
 
+explain:
+  enabled: true
+  n_rows: 1000
+  n_background: 100
+  n_repeats: 5
+  lime_num_features: 5
+  random_state: 42
+  ids: [9783, 2656]
+  dependence_features: [age, priors_count]
+
 output:
   scoreboard: "results/runs.csv"   # one queryable CSV for every candidate and run
   model_path: "models/model.joblib" # fitted pipeline, chosen threshold, and inference config

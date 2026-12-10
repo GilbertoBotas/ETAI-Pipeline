@@ -286,3 +286,28 @@ I ran `python compare_anomalies.py` with default XGBoost, no tuning or feature s
 The overall development-set reoffending rate was 0.451. The top 5% by Isolation Forest reoffended at 0.747, versus 0.623 for numeric-only LOF. Their notions of unusual differ. Neither improved this model's ROC-AUC, so I keep `anomaly.method: none` by default. These comparisons are exploratory and use the same reused dataset; they do not establish a general causal effect. Exact fold scores are in `results/anomaly_comparison.csv`.
 
 The notebook plots score distributions, top-percentile thresholds, LOF scores at `k=5,20,50`, a DBSCAN `eps` sweep, and a two-dimensional view of flagged people. Removing anomalous people, clipping counts, and imputing valid extremes remain separate experiments; none is automatically justified by an anomaly flag.
+
+## Week 13 — Explaining the COMPAS model
+
+I ran all ten COMPAS candidates on the existing five development folds with tuning disabled, as in the notebook's quick run. **Gradient boosting** ranked first with **0.724 ± 0.015 ROC-AUC** across folds and scored **0.717 ROC-AUC** on the held-out test split. I refit it on all development rows and explained its predicted probability of two-year reoffending.
+
+### Global importance
+
+Permutation importance uses five shuffles per feature on each fold's validation rows. TreeSHAP uses 1,000 development rows and a reference sample of 100 development rows. Both methods ranked the same three inputs in the same order.
+
+| Rank | Feature | Permutation ROC-AUC drop, mean ± fold SD | Mean absolute SHAP, percentage points |
+|---|---|---:|---:|
+| 1 | Priors per adult year | 0.1160 ± 0.0088 | 10.89 |
+| 2 | Age | 0.0274 ± 0.0054 | 4.23 |
+| 3 | Age × prior count | 0.0153 ± 0.0171 | 3.75 |
+
+![Permutation importance and mean absolute SHAP side by side](images/notebook14/rankings.png)
+
+In the age dependence plot, age raised the predicted probability for the youngest rows and generally lowered it from the mid-thirties onward. In the priors plot, zero to two priors generally pushed the prediction down, while larger counts tended to push it up. The plots show contributions across observed rows. Age and prior count also feed related engineered features, so the model can distribute their contributions across several columns. [Age plot](images/notebook14/shap_dependence_age.png) · [Priors plot](images/notebook14/shap_dependence_priors_count.png) · [SHAP beeswarm](images/notebook14/shap_beeswarm.png) · [Full rankings CSV](images/notebook14/rankings.csv)
+
+### Two individual predictions
+
+- **Person 9783, 85.0%.** At age 23 with six priors, the person had one prior per adult year. SHAP assigned that rate **+28.9 percentage points** above the **47.0%** reference probability, with the under-25 age group adding **+3.0 points**. LIME also highlighted the high rate, age 25 or under, and more than four priors. Its fidelity was **R² = 0.60**, and its local estimate of **91.6%** was higher than the pipeline's prediction. [SHAP and LIME for 9783](images/notebook14/person_9783.png)
+- **Person 2656, 18.6%.** At age 58 with one prior, the low rate of priors per adult year contributed **−18.1 percentage points** and age contributed **−9.6 points** in SHAP. LIME agreed on the direction of both factors. Its estimate was **30.9%** with **R² = 0.26**, so SHAP provides the more reliable account for this row. [SHAP and LIME for 2656](images/notebook14/person_2656.png)
+
+With `explain.enabled: true`, `python main.py` exports the PNGs, rankings CSV, and explanation text to a new `results/explain_<run_id>/` directory. Set `tuning.enabled: false` to reproduce the untuned comparison above. Use `explain.ids` to choose the development rows for the local explanations.
