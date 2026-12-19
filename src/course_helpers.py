@@ -10,12 +10,14 @@ from pathlib import Path
 import yaml
 import pandas as pd
 import numpy as np
+from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestRegressor
+from sklearn.ensemble import IsolationForest, RandomForestRegressor
 from sklearn.experimental import enable_iterative_imputer  # noqa: F401  (makes IterativeImputer importable)
 from sklearn.pipeline import Pipeline
 from sklearn.impute import IterativeImputer, KNNImputer, SimpleImputer
 from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.neighbors import LocalOutlierFactor
 from sklearn.preprocessing import (
     OneHotEncoder, OrdinalEncoder, TargetEncoder, StandardScaler, MinMaxScaler, RobustScaler,
 )
@@ -38,6 +40,7 @@ from sklearn.model_selection import cross_validate
 import optuna
 from sklearn.base import clone
 from sklearn.model_selection import cross_val_score
+import yaml
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 DATA_DIR = Path(__file__).parent / "data"
@@ -128,6 +131,13 @@ model:
   # gradient_boosting:      {random_state: 42}
   # xgboost:                {n_estimators: 300, learning_rate: 0.05, max_depth: 4, random_state: 42, n_jobs: -1}
 
+# Learned step after preprocessing: adds an `anomaly_score` column (higher = more unusual than
+# the training rows), from a detector fitted on the training rows only.
+anomaly:
+  method: "none"                                    # none | isolation_forest | lof
+  n_neighbors: 20                                   # lof: larger than the largest group of identical rows
+  random_state: 42                                  # isolation_forest
+
 # Learned step between preprocessing and the model: keeps the features that at least
 # min_votes of three models (random forest, gradient boosting, L1 logistic regression) choose.
 feature_selection:
@@ -189,7 +199,9 @@ tuning:
 output:
   results_dir: "results"
   model_path: "models/model.joblib"                 # the final fitted pipeline, used by predict.py (overwritten each run)
-  scoreboard: "results/runs.csv"                    # one row per run; delete it when the data, cleaning or folds change
+  # One row per run. The board ranks every run on the same data, whatever its preprocessing:
+  # compare runs that differ in one setting. Delete it when the data, cleaning or folds change.
+  scoreboard: "results/runs.csv"
 """)
 
 
@@ -198,7 +210,6 @@ output:
 def load_data(path: str) -> pd.DataFrame:
     """Load the raw dataset from a CSV file."""
     return pd.read_csv(path)
-
 
 
 # ---- src/preprocessing.py ----
@@ -221,7 +232,6 @@ def flag_invalid_values(df: pd.DataFrame, rules: dict) -> pd.DataFrame:
     return pd.DataFrame(report_rows)
 
 
-
 def _canonicalize_categories(df: pd.DataFrame, columns_and_maps: dict, placeholder_tokens: set) -> pd.DataFrame:
     out = df.copy()
     for col, mapping in columns_and_maps.items():
@@ -232,7 +242,6 @@ def _canonicalize_categories(df: pd.DataFrame, columns_and_maps: dict, placehold
         out[col] = lowered.map(mapping).fillna(cleaned)
         out.loc[out[col].astype(str).str.strip().isin(placeholder_tokens), col] = np.nan
     return out
-
 
 
 def clean_dataset(df: pd.DataFrame, diagnostics_config: dict) -> pd.DataFrame:
@@ -255,7 +264,6 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict) -> pd.DataFrame:
     return out.drop(columns=columns_to_drop)
 
 
-
 def drop_duplicate_rows(df: pd.DataFrame, id_column: str = None) -> pd.DataFrame:
     """
     Training data only, before `split_dev_test`: drops exact duplicate rows and repeated ids
@@ -267,7 +275,6 @@ def drop_duplicate_rows(df: pd.DataFrame, id_column: str = None) -> pd.DataFrame
     return out
 
 
-
 def add_missingness_indicators(df: pd.DataFrame, mnar_indicator_sources: list) -> pd.DataFrame:
     """Adds a `<col>_was_missing` flag for each listed column, before it is imputed."""
     out = df.copy()
@@ -275,7 +282,6 @@ def add_missingness_indicators(df: pd.DataFrame, mnar_indicator_sources: list) -
         if col in out.columns:
             out[f"{col}_was_missing"] = out[col].isna().astype(int)
     return out
-
 
 
 def split_features_target(df: pd.DataFrame, data_config: dict, mnar_indicator_sources: list):
@@ -298,9 +304,7 @@ def split_features_target(df: pd.DataFrame, data_config: dict, mnar_indicator_so
     return df[feature_cols], y, extras
 
 
-
 _SCALERS = {"none": "passthrough", "standard": StandardScaler, "minmax": MinMaxScaler, "robust": RobustScaler}
-
 
 
 # sklearn's TargetEncoder cross-fits: a training row's encoding never uses its own label.
@@ -310,7 +314,6 @@ _ENCODERS = {
     "count": lambda seed: CountEncoder(handle_unknown=0, handle_missing=0),
     "target": lambda seed: TargetEncoder(target_type="binary", cv=StratifiedKFold(5, shuffle=True, random_state=seed)),
 }
-
 
 
 # Numeric imputers. "iterative" is MICE with one completed dataset; "random_forest" is the
@@ -326,7 +329,6 @@ _NUMERIC_IMPUTERS = {
                                         random_state=seed, n_jobs=-1),
         max_iter=cfg.get("max_iter", 10), random_state=seed),
 }
-
 
 
 def build_preprocessor(preprocessing_config: dict) -> ColumnTransformer:
@@ -361,6 +363,47 @@ def build_preprocessor(preprocessing_config: dict) -> ColumnTransformer:
     ])
 
 
+class AnomalyScore(TransformerMixin, BaseEstimator):
+    """
+    Appends one column, `anomaly_score`, to the preprocessed features: how unusual each row is
+    compared with the training rows (higher = more unusual). `method` is "isolation_forest"
+    (the score is the theory's s(x), about 0.5 for ordinary rows and close to 1 for anomalies)
+    or "lof" (the Local Outlier Factor, about 1 for ordinary rows; `n_neighbors` should be
+    larger than the largest group of identical rows). The detector is fitted on the training
+    rows only and then scores any rows, so it runs unchanged in CV and on data to predict.
+    """
+
+    def __init__(self, method: str = "isolation_forest", n_neighbors: int = 20, random_state=None):
+        self.method = method
+        self.n_neighbors = n_neighbors
+        self.random_state = random_state
+
+    def fit(self, X, y=None):
+        if self.method == "isolation_forest":
+            self.detector_ = IsolationForest(random_state=self.random_state)
+        elif self.method == "lof":
+            self.detector_ = LocalOutlierFactor(n_neighbors=self.n_neighbors, novelty=True)
+        else:
+            raise ValueError(f"Unknown anomaly method: {self.method}. Options: isolation_forest, lof")
+        self.detector_.fit(X)
+        self.n_features_in_ = np.asarray(X).shape[1]
+        return self
+
+    def fit_transform(self, X, y=None):
+        """Fits on X and scores it. LOF scores its own training rows without counting each row as its own neighbour."""
+        self.fit(X)
+        if self.method == "lof":
+            return np.column_stack([X, -self.detector_.negative_outlier_factor_])
+        return self.transform(X)
+
+    def transform(self, X):
+        return np.column_stack([X, -self.detector_.score_samples(X)])
+
+    def get_feature_names_out(self, input_features=None):
+        if input_features is None:
+            input_features = [f"x{i}" for i in range(self.n_features_in_)]
+        return np.append(np.asarray(input_features, dtype=object), "anomaly_score")
+
 
 def split_dev_test(X, y, extras, test_size: float, random_state: int):
     """
@@ -371,7 +414,6 @@ def split_dev_test(X, y, extras, test_size: float, random_state: int):
     return train_test_split(X, y, extras, test_size=test_size, random_state=random_state, stratify=y)
 
 
-
 # ---- src/model.py ----
 
 def adaboost(max_depth: int = 1, **params):
@@ -380,7 +422,6 @@ def adaboost(max_depth: int = 1, **params):
     AdaBoostClassifier. The trees' depth is tuned as `model__estimator__max_depth`.
     """
     return AdaBoostClassifier(estimator=DecisionTreeClassifier(max_depth=max_depth), **params)
-
 
 
 def oblique_random_forest(n_estimators: int = 100, n_components: int = 10, density="auto",
@@ -400,7 +441,6 @@ def oblique_random_forest(n_estimators: int = 100, n_components: int = 10, densi
                              random_state=random_state, n_jobs=n_jobs)
 
 
-
 _MODELS = {
     "dummy": DummyClassifier,
     "logistic_regression": LogisticRegression,
@@ -415,7 +455,6 @@ _MODELS = {
 }
 
 
-
 def build_model(model_config: dict):
     """Builds the model named by `model_config["type"]` with `model_config["params"]`."""
     model_type = model_config["type"]
@@ -425,7 +464,6 @@ def build_model(model_config: dict):
         raise ValueError(f"Unknown model type: {model_type}. Options: {list(_MODELS)}")
 
     return _MODELS[model_type](**params)
-
 
 
 class VoteSelector(SelectorMixin, BaseEstimator):
@@ -453,24 +491,28 @@ class VoteSelector(SelectorMixin, BaseEstimator):
         return self.support_
 
 
-
 def build_pipeline(preprocessing_config: dict, model_config: dict, selection_config: dict = None,
-                   memory=None) -> Pipeline:
+                   memory=None, anomaly_config: dict = None) -> Pipeline:
     """
-    The estimator that is cross-validated, tuned and refit: preprocessing, feature selection
-    (if `selection_config["enabled"]`) and model as one Pipeline, so every learned step is
-    re-fit on the training part of each fold. Step names address hyperparameters from outside
-    (`model__max_depth`, `select__min_votes`). `memory` (a folder) caches the fitted
-    preprocessing and selection steps: a fit on the same rows with the same settings is
-    reused instead of repeated, so tuning the model doesn't refit them in every trial.
+    The estimator that is cross-validated, tuned and refit: preprocessing, the anomaly score
+    (if `anomaly_config["method"]` is not "none"), feature selection (if
+    `selection_config["enabled"]`) and model as one Pipeline, so every learned step is re-fit
+    on the training part of each fold. Step names address hyperparameters from outside
+    (`model__max_depth`, `select__min_votes`, `anomaly__n_neighbors`). `memory` (a folder)
+    caches the fitted preprocessing, anomaly and selection steps: a fit on the same rows with
+    the same settings is reused instead of repeated, so tuning the model doesn't refit them in
+    every trial.
     """
     steps = [("prep", build_preprocessor(preprocessing_config))]
+    if anomaly_config and anomaly_config.get("method", "none") != "none":
+        steps.append(("anomaly", AnomalyScore(method=anomaly_config["method"],
+                                              n_neighbors=anomaly_config.get("n_neighbors", 20),
+                                              random_state=anomaly_config.get("random_state"))))
     if selection_config and selection_config.get("enabled", False):
         steps.append(("select", VoteSelector(min_votes=selection_config.get("min_votes", 2),
                                              random_state=selection_config.get("random_state"))))
     steps.append(("model", build_model(model_config)))
     return Pipeline(steps, memory=memory)
-
 
 
 # ---- src/evaluate.py ----
@@ -487,7 +529,6 @@ def build_scorers(metrics: list) -> dict:
         else:
             scorers[name] = get_scorer(name)
     return scorers
-
 
 
 def cross_validate_pipeline(pipeline, X, y, cv, scorers: dict, selection_metric: str, n_jobs: int = 1):
@@ -517,7 +558,6 @@ def cross_validate_pipeline(pipeline, X, y, cv, scorers: dict, selection_metric:
     return fold_scores, oof_proba
 
 
-
 def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, title: str) -> str:
     """Per-fold table and the mean and std of every metric, as text."""
     lines = [
@@ -529,7 +569,6 @@ def cv_report(fold_scores: pd.DataFrame, metrics: list, selection_metric: str, t
         f"\n{selection_metric}: train-validation gap mean = {fold_scores['gap'].mean():+.3f}",
     ]
     return "\n".join(lines)
-
 
 
 def corrected_paired_test(scores_a, scores_b, test_train_ratio: float) -> dict:
@@ -550,7 +589,6 @@ def corrected_paired_test(scores_a, scores_b, test_train_ratio: float) -> dict:
     return {"mean_diff": float(diff.mean()), "wins": f"{int((diff > 0).sum())}/{k}", "t": t, "p_value": p_value}
 
 
-
 def oof_classification_report(y_true, oof_proba, threshold: float = 0.5) -> str:
     """Confusion matrix and classification report of the out-of-fold predictions, as text."""
     y_pred = (oof_proba >= threshold).astype(int)
@@ -558,7 +596,6 @@ def oof_classification_report(y_true, oof_proba, threshold: float = 0.5) -> str:
                       columns=["predicted 0", "predicted 1"])
     return (f"Out-of-fold predictions, development set (threshold {threshold}):\n\n"
             f"{cm.to_string()}\n\n{classification_report(y_true, y_pred, zero_division=0)}")
-
 
 
 def fairness_report(y_true, oof_proba, extras: pd.DataFrame, sensitive_attr: str = "race",
@@ -590,7 +627,6 @@ def fairness_report(y_true, oof_proba, extras: pd.DataFrame, sensitive_attr: str
             lines.append(f"    {group:<20s} FPR = {fpr:.2f}  (n={len(negatives)})")
         lines.append("")
     return "\n".join(lines)
-
 
 
 # ---- src/tuning.py ----
@@ -629,7 +665,6 @@ def tune_pipeline(pipeline, X, y, cv, scorer, search_space: dict, n_trials: int,
     return best_pipeline, study
 
 
-
 def nested_cross_validate(pipeline, X, y, outer_cv, inner_cv, scorers: dict, selection_metric: str,
                           search_space: dict, n_trials: int, random_state: int, n_jobs: int = 1):
     """
@@ -659,7 +694,6 @@ def nested_cross_validate(pipeline, X, y, outer_cv, inner_cv, scorers: dict, sel
     return pd.DataFrame(rows), oof_proba
 
 
-
 def tuning_report(study, nested_scores: pd.DataFrame, selection_metric: str, top: int = 5) -> str:
     """
     Best hyperparameters and top trials of the final study, plus the optimism check (mean
@@ -684,7 +718,6 @@ def tuning_report(study, nested_scores: pd.DataFrame, selection_metric: str, top
         f"  optimism = {inner - outer:+.3f}   -> report the honest one",
     ]
     return "\n".join(lines)
-
 
 
 # ---- predict.py ----
