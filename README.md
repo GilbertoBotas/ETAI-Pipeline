@@ -303,7 +303,7 @@ Permutation importance uses five shuffles per feature on each fold's validation 
 
 ![Permutation importance and mean absolute SHAP side by side](images/notebook14/rankings.png)
 
-In the age dependence plot, age raised the predicted probability for the youngest rows and generally lowered it from the mid-thirties onward. In the priors plot, zero to two priors generally pushed the prediction down, while larger counts tended to push it up. The plots show contributions across observed rows. Age and prior count also feed related engineered features, so the model can distribute their contributions across several columns. [Age plot](images/notebook14/shap_dependence_age.png) · [Priors plot](images/notebook14/shap_dependence_priors_count.png) · [SHAP beeswarm](images/notebook14/shap_beeswarm.png) · [Full rankings CSV](images/notebook14/rankings.csv)
+In the age dependence plot, age raised the predicted probability for the youngest rows and generally lowered it from the mid-thirties onward. In the. priors plot, zero to two priors generally pushed the prediction down, while larger counts tended to push it up. The plots show contributions across observed rows. Age and prior count also feed related engineered features, so the model can distribute their contributions across several columns. [Age plot](images/notebook14/shap_dependence_age.png) · [Priors plot](images/notebook14/shap_dependence_priors_count.png) · [SHAP beeswarm](images/notebook14/shap_beeswarm.png) · [Full rankings CSV](images/notebook14/rankings.csv)
 
 ### Two individual predictions
 
